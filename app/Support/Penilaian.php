@@ -53,7 +53,20 @@ class Penilaian
         return ($kehadiran['persen'] ?? 0) > 0;
     }
 
-    /** Gabungkan grade kehadiran + keaktifan menjadi grade akhir. */
+    /**
+     * Menggabungkan grade kehadiran dan grade keaktifan menjadi satu grade akhir
+     * lewat rata-rata berbobot dari poin masing-masing grade.
+     *
+     * Poin tiap grade dan bobot kehadiran/keaktifan diambil dari config/penilaian.php
+     * (kunci 'poin' dan 'bobot'). Dengan setelan saat ini (A=3, B=2, C=1, bobot 50:50):
+     * A+B -> A, B+C -> B, A+C -> B.
+     *
+     * @param  string  $gradeKehadiran  Grade kehadiran; harus berupa kunci di config('penilaian.poin').
+     * @param  string  $gradeKeaktifan  Grade keaktifan; harus berupa kunci di config('penilaian.poin').
+     * @return string  Grade akhir (kunci di config('penilaian.poin')). Berupa string kosong bila
+     *                 hasil pembulatan tidak sama dengan poin grade mana pun (misalnya poin di
+     *                 config tidak berurutan).
+     */
     public static function gabungkan(string $gradeKehadiran, string $gradeKeaktifan): string
     {
         $poin = config('penilaian.poin');
@@ -62,10 +75,15 @@ class Penilaian
         $skor = ($poin[$gradeKehadiran] * $bobot['kehadiran'] + $poin[$gradeKeaktifan] * $bobot['keaktifan'])
             / ($bobot['kehadiran'] + $bobot['keaktifan']);
 
-        // Bulatkan ke poin terdekat; tepat di tengah -> ke atas.
+        // Bulatkan ke poin terdekat; tepat di tengah (x,5) dibulatkan ke atas.
+        // 1e-9 menjaga agar nilai yang seharusnya tepat di tengah tidak jatuh ke bawah
+        // akibat selisih pembulatan bilangan desimal (floating point).
         $bulat = (int) floor($skor + 0.5 + 1e-9);
+
+        // Pengaman: hasil dijaga tetap di antara poin terendah dan tertinggi di config.
         $bulat = max(min($poin), min(max($poin), $bulat));
 
+        // Ubah poin kembali menjadi nama grade (pencarian ketat; false -> string kosong).
         return (string) array_search($bulat, $poin, true);
     }
 
@@ -208,6 +226,13 @@ class Penilaian
     /**
      * Satu baris per peserta aktif, berisi nilai yang SUDAH disimpan pembina
      * pada semester tsb (kosong bila belum dinilai).
+     *
+     * Kunci 'status' tiap baris: 'dinilai' (ada nilai tersimpan dan pernah hadir),
+     * 'belum' (belum dinilai atau belum ada absensi), 'tanpa_hadir' (ada absensi
+     * tetapi tidak pernah hadir; grade dikosongkan).
+     *
+     * @param  Collection  $ekskulIds  Id ekskul yang direkap.
+     * @return Collection  Kumpulan array, diurutkan menurut nama ekskul lalu nama peserta.
      */
     public static function rekap(Collection $ekskulIds, string $tahunAjaran, int $semester): Collection
     {
@@ -224,6 +249,9 @@ class Penilaian
         $nilai = NilaiPeserta::whereIn('id_anggota', $peserta->pluck('id_anggota'))
             ->where('tahun_ajaran', $tahunAjaran)
             ->where('semester', (string) $semester)
+            // Tabel penilaian tidak membatasi satu nilai per peserta per semester, jadi bisa ada
+            // lebih dari satu baris. Urutkan dari yang terbaru lalu ambil satu per peserta,
+            // sehingga yang dipakai nilai terakhir.
             ->latest('id_nilai')
             ->get()
             ->unique('id_anggota')
